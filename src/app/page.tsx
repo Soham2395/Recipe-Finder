@@ -37,7 +37,16 @@ export default function Home() {
       }
 
       const data = await response.json();
-      setRecipes(data.recipes || []);
+      
+      // Ensure we're setting the filtered recipes from the response
+      if (data.recipes && Array.isArray(data.recipes)) {
+        setRecipes(data.recipes);
+      } else if (data.recipes && typeof data.recipes === 'object') {
+        // Handle case where recipes is an object instead of an array
+        setRecipes([data.recipes]);
+      } else {
+        setRecipes([]);
+      }
     } catch (err) {
       console.error('Error fetching recipes:', err);
       setError(err instanceof Error ? err.message : 'An unknown error occurred');

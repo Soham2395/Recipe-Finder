@@ -1,8 +1,21 @@
-import OpenAI from 'openai';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 import { MealDBMeal } from '@/types';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
+if (!process.env.NEXT_PUBLIC_GEMINI_API_KEY) {
+  console.error('Missing NEXT_PUBLIC_GEMINI_API_KEY environment variable');
+}
+
+const genAI = new GoogleGenerativeAI(process.env.NEXT_PUBLIC_GEMINI_API_KEY || '');
+
+// Using the stable version of Gemini 2.5 Flash
+const model = genAI.getGenerativeModel({
+  model: 'gemini-2.5-flash',
+  generationConfig: {
+    temperature: 0.3,
+    topP: 0.8,
+    topK: 40,
+    maxOutputTokens: 2000,
+  },
 });
 
 export async function analyzeRecipesWithAI(params: {
@@ -21,46 +34,100 @@ export async function analyzeRecipesWithAI(params: {
   }
 
   try {
-    const completion = await openai.chat.completions.create({
-      model: 'gpt-4',
-      messages: [
-        {
-          role: 'system',
-          content: `You are a recipe assistant. Filter and rank the provided recipes based on the user's request. 
-          Never invent new recipes - only use the ones provided. 
-          Return a JSON object with a 'recipes' array containing objects with 'name', 'id', 'image', and 'match_reason' fields.
-          The 'match_reason' should be a short explanation of why each recipe matches the user's request.`,
-        },
-        {
-          role: 'user',
-          content: `User request: ${params.userPrompt}
-          
-          Available recipes (format: id - name):
-          ${params.recipes
-            .map((recipe) => `${recipe.idMeal} - ${recipe.strMeal}`)
-            .join('\n')}`,
-        },
-      ],
-      response_format: { type: 'json_object' },
-      temperature: 0.3,
-    });
+    console.log(
+      'Gemini API Key:',
+      process.env.NEXT_PUBLIC_GEMINI_API_KEY ? 'Key exists' : 'Key is missing'
+    );
+    console.log(
+      'Sending request to Gemini with recipes:',
+      params.recipes.map((r) => r.strMeal)
+    );
 
-    const content = completion.choices[0]?.message?.content;
-    if (!content) {
+    const startTime = Date.now();
+
+    // Dynamic prompt: let Gemini filter/rank based on ANY user prompt
+    const prompt = `
+You are a recipe assistant. 
+
+Instructions:
+1. Filter the provided recipes based ONLY on the user's request.
+2. Never invent or add recipes that are not in the provided list.
+3. Rank the filtered recipes from best to least relevant.
+4. Respond ONLY with a JSON object containing:
+   - 'recipes': an array of objects, each with:
+     - 'id' (recipe ID)
+     - 'name' (recipe name)
+     - 'image' (image URL if available)
+     - 'match_reason' (short explanation why it matches)
+
+User request: ${params.userPrompt}
+
+Available recipes:
+${params.recipes
+  .map(
+    (recipe) =>
+      `id: ${recipe.idMeal}, name: ${recipe.strMeal}, image: ${recipe.strMealThumb}`
+  )
+  .join('\n')}
+`;
+
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    const text = await response.text();
+
+    const endTime = Date.now();
+    console.log(`Gemini API call took ${endTime - startTime}ms`);
+    console.log('Raw Gemini response:', text);
+
+    if (!text) {
       throw new Error('No content in AI response');
     }
 
-    const result = JSON.parse(content);
-    
-    // Ensure the response has the expected format
-    if (!result.recipes || !Array.isArray(result.recipes)) {
+    // Extract JSON if wrapped in markdown code blocks
+    let jsonString = text;
+    const jsonMatch = text.match(/```(?:json)?\n([\s\S]*?)\n```/);
+    if (jsonMatch && jsonMatch[1]) {
+      jsonString = jsonMatch[1];
+    }
+
+    jsonString = jsonString.trim();
+
+    let resultObj;
+    try {
+      resultObj = JSON.parse(jsonString);
+
+      // Handle case where response is an array
+      if (Array.isArray(resultObj)) {
+        const validResponse = resultObj.find(
+          (item: any) => item.recipes && Array.isArray(item.recipes)
+        );
+        if (validResponse) {
+          resultObj = validResponse;
+        }
+      }
+    } catch (e) {
+      console.error('Error parsing JSON response:', e);
+      throw new Error('Invalid JSON response from AI');
+    }
+
+    console.log('Parsed result:', resultObj);
+
+    if (!resultObj.recipes || !Array.isArray(resultObj.recipes)) {
       throw new Error('Invalid response format from AI');
     }
 
-    return result;
-  } catch (error) {
-    console.error('Error analyzing recipes with AI:', error);
-    // Fallback to returning the original recipes without AI analysis
+    return resultObj;
+  } catch (error: any) {
+    console.error('Error analyzing recipes with Gemini:');
+    console.error('Error name:', error.name);
+    console.error('Error message:', error.message);
+
+    if (error.response) {
+      console.error('Error response status:', error.response.status);
+      console.error('Error response data:', error.response.data);
+    }
+
+    // Fallback: return original recipes unchanged
     return {
       recipes: params.recipes.map((recipe) => ({
         id: recipe.idMeal,

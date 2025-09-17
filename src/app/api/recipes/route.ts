@@ -81,7 +81,7 @@ export async function GET(request: Request) {
       
       return NextResponse.json(response, { headers: setCacheHeaders() });
     }
-
+    
     // If no prompt is provided, return the raw results
     if (!prompt) {
       const response = {
@@ -92,6 +92,8 @@ export async function GET(request: Request) {
           match_reason: 'Recipe matches your ingredients',
         })),
       };
+      
+      console.log('Sending all recipes to client:', response.recipes.map(r => r.name));
       
       // Cache the response
       cache.set(cacheKey, {
@@ -107,6 +109,8 @@ export async function GET(request: Request) {
       userPrompt: prompt,
       recipes,
     });
+    
+    console.log('Sending filtered recipes to client:', analyzedRecipes.recipes?.map((r: any) => r.name) || []);
     
     // Cache the AI-analyzed response
     cache.set(cacheKey, {
